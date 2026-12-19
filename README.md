@@ -17,17 +17,11 @@ A browser extension that downloads YouTube videos and Shorts in the highest qual
 2. Open `chrome://extensions` and turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select the unzipped folder.
 
-### Zen
+### Firefox, Zen
 
-1. Download **[NoBrainer-firefox.xpi](https://github.com/Grabstertv/NoBrainer-YouTube-Downloader/releases/latest/download/NoBrainer-firefox.xpi)**.
-2. Open `about:config` and set `xpinstall.signatures.required` to `false`.
-3. Open `about:addons`, click the gear icon, choose **Install Add-on From File…** and pick the `.xpi`.
+Click **[NoBrainer-firefox.xpi](https://github.com/Grabstertv/NoBrainer-YouTube-Downloader/releases/latest/download/NoBrainer-firefox.xpi)**, then **Add**. It's signed by Mozilla.
 
-### Firefox
-
-Firefox Developer Edition and Nightly: same steps as Zen.
-
-Regular Firefox only keeps signed add-ons. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…** and pick the `.xpi`. It stays until you restart Firefox.
+If the browser downloads the file instead: open `about:addons`, click the gear icon, choose **Install Add-on From File…** and pick it.
 
 ## Use
 
@@ -37,7 +31,7 @@ Settings (gear icon) let you hide the buttons, turn the right-click menu on or o
 
 ## Update
 
-The popup tells you when a new version is out. Download it, replace the old folder or `.xpi`, then click reload on the extensions page.
+The popup tells you when a new version is out. Chrome: download it, replace the old folder, then click reload on `chrome://extensions`. Firefox, Zen: click the new `.xpi`.
 
 ## Build from source
 
