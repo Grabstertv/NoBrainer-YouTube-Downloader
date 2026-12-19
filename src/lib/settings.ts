@@ -1,5 +1,5 @@
 import { browser } from 'wxt/browser';
-import type { DownloadOptions, OutputFormat, Preset, Settings } from './types';
+import type { DownloadOptions, EncodeCodec, EncodeOptions, OutputFormat, Preset, Settings } from './types';
 
 export const DEFAULT_PRESETS: Preset[] = [
   { id: 'best-mp4', name: 'Best · MP4 (edit-ready)', format: 'mp4', quality: 'best' },
@@ -76,7 +76,42 @@ export function isAudioFormat(f: OutputFormat): boolean {
   return f === 'm4a' || f === 'opus' || f === 'mp3' || f === 'wav';
 }
 
+export const ENCODE_CODEC_LABELS: Record<EncodeCodec, string> = { avc: 'H.264', hevc: 'H.265', vp9: 'VP9', av1: 'AV1' };
+
+/** Codecs each container can hold for a custom encode. */
+export function encodeCodecsFor(f: OutputFormat): EncodeCodec[] {
+  if (f === 'mp4') return ['avc', 'hevc', 'av1'];
+  if (f === 'webm') return ['vp9', 'av1'];
+  return [];
+}
+
+/** The custom encode that applies to these options, or null (audio formats, original codec). */
+export function activeEncode(o: DownloadOptions): EncodeOptions | null {
+  const codecs = encodeCodecsFor(o.format);
+  if (!o.encode || !codecs.length) return null;
+  return codecs.includes(o.encode.codec) ? o.encode : { ...o.encode, codec: codecs[0] };
+}
+
+export function describeEncode(e: EncodeOptions): string {
+  const fps = e.fps === 'source' ? '' : `${+e.fps.toFixed(3)}`;
+  const size =
+    e.size === 'source' ? (fps ? `Source size ${fps}fps` : 'Source size') : typeof e.size === 'number' ? `${e.size}p${fps}` : `${e.size.width}×${e.size.height}${fps ? ` ${fps}fps` : ''}`;
+  return [size, ENCODE_CODEC_LABELS[e.codec], e.bitrate === 'auto' ? '' : `${e.bitrate} Mbps`].filter(Boolean).join(' · ');
+}
+
+/** The download options a preset stands for. */
+export function presetOptions(p: Preset): DownloadOptions {
+  return { format: p.format, quality: p.quality, videoOnly: p.videoOnly, encode: p.encode ?? null };
+}
+
 export function describeOptions(o: DownloadOptions): string {
+  const enc = activeEncode(o);
+  if (enc) {
+    const parts = [describeEncode(enc), FORMAT_SHORT[o.format]];
+    if (o.videoOnly) parts.push('no audio');
+    if (o.trim) parts.push('clip');
+    return parts.join(' · ');
+  }
   const q = isAudioFormat(o.format) ? '' : o.quality === 'best' ? 'Best' : `${o.quality}p`;
   const parts = [q, FORMAT_SHORT[o.format]].filter(Boolean);
   if (o.videoOnly && !isAudioFormat(o.format)) parts.push('no audio');

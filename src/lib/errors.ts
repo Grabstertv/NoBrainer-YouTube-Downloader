@@ -175,6 +175,8 @@ const TABLE: Record<ErrorCode, Omit<FriendlyError, 'code' | 'detail'>> = {
 export function toFriendly(err: unknown): FriendlyError {
   if (err instanceof AppError) {
     const base = TABLE[err.code] ?? TABLE.UNKNOWN;
+    if (err.code === 'CODEC_UNSUPPORTED' && err.message !== err.code)
+      return { code: err.code, ...base, message: err.message, hint: 'Change the codec or size under Custom encode, or turn Custom encode off.', detail: err.detail };
     return {
       code: err.code,
       ...base,

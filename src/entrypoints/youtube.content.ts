@@ -14,6 +14,7 @@ import { Panel } from '@/ui/panel';
 import { BUTTON_CSS, PANEL_CSS, POPOVER_CSS } from '@/ui/styles';
 
 const ACTIVE = new Set(['queued', 'extracting', 'downloading', 'processing', 'saving']);
+const PLAYER = '#movie_player, .html5-video-player, ytd-player, #shorts-player, ytd-reel-video-renderer, ytd-shorts-player-controls, .ytp-progress-bar-container';
 
 export default defineContentScript({
   matches: ['*://www.youtube.com/*', '*://m.youtube.com/*'],
@@ -101,7 +102,15 @@ export default defineContentScript({
     }
 
     // ------------------------------------------------------------ popover
-    let pop: { host: HTMLElement; wrap: HTMLElement; panel: Panel; anchor: HTMLElement; kind: 'pill' | 'short' } | null = null;
+    let pop: {
+      host: HTMLElement;
+      wrap: HTMLElement;
+      panel: Panel;
+      anchor: HTMLElement;
+      kind: 'pill' | 'short';
+      /** set once the user drags the popover: it stays where they put it */
+      moved?: { left: number; top: number };
+    } | null = null;
 
     function toggle(anchor: HTMLElement, kind: 'pill' | 'short') {
       if (pop && pop.anchor === anchor) return close();
@@ -129,7 +138,31 @@ export default defineContentScript({
       for (const ev of ['keydown', 'keyup', 'keypress'] as const) wrap.addEventListener(ev, (e) => e.stopPropagation());
       document.body.append(host);
       pop = { host, wrap, panel, anchor, kind };
+      enableDrag(wrap);
       position();
+    }
+
+    // Drag the popover by its header, e.g. off the seek bar while picking clip points.
+    function enableDrag(wrap: HTMLElement) {
+      wrap.addEventListener('pointerdown', (e) => {
+        const t = e.composedPath()[0] as Element | undefined;
+        if (!pop || e.button !== 0 || !t?.closest?.('.nb-head') || t.closest('button, a, input, select')) return;
+        e.preventDefault();
+        const r = pop.host.getBoundingClientRect();
+        const dx = e.clientX - r.left;
+        const dy = e.clientY - r.top;
+        const move = (m: PointerEvent) => {
+          if (!pop) return;
+          pop.moved = { left: m.clientX - dx, top: m.clientY - dy };
+          position();
+        };
+        const up = () => {
+          removeEventListener('pointermove', move, true);
+          removeEventListener('pointerup', up, true);
+        };
+        addEventListener('pointermove', move, true);
+        addEventListener('pointerup', up, true);
+      });
     }
 
     function close() {
@@ -139,25 +172,42 @@ export default defineContentScript({
       pop = null;
     }
 
+    // Placement avoids covering the player, so its seek bar stays usable while picking clip points.
     function position() {
       if (!pop) return;
       const r = pop.anchor.getBoundingClientRect();
       if (!r.width && !r.height) return close(); // anchor gone (navigation)
       const w = Math.min(360, innerWidth - 16);
-      const ph = pop.wrap.offsetHeight || 420;
+      const maxH = Math.min(640, innerHeight - 24);
+      const ph = Math.min(pop.wrap.scrollHeight || 420, maxH);
+      let limit = maxH;
       let left: number;
       let top: number;
-      if (pop.kind === 'short') {
-        left = r.left - w - 12;
+      if (pop.moved) {
+        left = pop.moved.left;
+        top = pop.moved.top;
+      } else if (pop.kind === 'short') {
+        // Beside the action bar, on the side away from the video when there's room.
+        left = innerWidth - r.right - 20 >= w ? r.right + 12 : r.left - w - 12;
         top = r.top + r.height / 2 - ph / 2;
-        if (left < 8) left = Math.min(innerWidth - w - 8, r.right + 12);
       } else {
-        left = r.right - w;
-        top = r.bottom + 8;
-        if (top + ph > innerHeight - 8 && r.top - ph - 8 > 8) top = r.top - ph - 8;
+        const player = document.querySelector('#movie_player')?.getBoundingClientRect();
+        const below = innerHeight - r.bottom - 16;
+        if (player && player.width && innerWidth - player.right - 20 >= w) {
+          left = player.right + 12; // right of the player, over the recommendations
+          top = r.bottom + 8;
+        } else if (ph <= below || below >= 260) {
+          left = r.right - w;
+          top = r.bottom + 8;
+          limit = Math.min(maxH, below);
+        } else {
+          left = r.right - w;
+          top = r.top - ph - 8;
+        }
       }
       left = Math.max(8, Math.min(left, innerWidth - w - 8));
-      top = Math.max(8, Math.min(top, innerHeight - Math.min(ph, innerHeight - 16) - 8));
+      top = Math.max(8, Math.min(top, innerHeight - Math.min(ph, limit) - 8));
+      pop.wrap.style.maxHeight = limit < maxH ? `${limit}px` : '';
       Object.assign(pop.host.style, { left: `${left}px`, top: `${top}px` });
     }
 
@@ -165,6 +215,8 @@ export default defineContentScript({
       if (!pop) return;
       const path = e.composedPath();
       if (path.includes(pop.host) || path.includes(pop.anchor)) return;
+      // Seeking (progress bar, clicking the video) must not close it: that's how clip points are picked.
+      if (path.some((n) => n instanceof Element && n.matches(PLAYER))) return;
       close();
     };
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();

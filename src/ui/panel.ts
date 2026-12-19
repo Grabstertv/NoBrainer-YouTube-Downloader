@@ -3,8 +3,21 @@
 import { formatBytes, formatDuration, formatTimecode, parseTimecode } from '@/lib/format';
 import { ask, subscribeJobs } from '@/lib/messages';
 import { getUpdateInfo } from '@/lib/update';
-import { describeOptions, FORMAT_LABELS, getSettings, isAudioFormat, onSettingsChanged, saveSettings } from '@/lib/settings';
-import type { DownloadOptions, FriendlyError, Job, OutputFormat, Preset, Settings, VideoSummary } from '@/lib/types';
+import { browser } from 'wxt/browser';
+import {
+  activeEncode,
+  describeEncode,
+  describeOptions,
+  ENCODE_CODEC_LABELS,
+  encodeCodecsFor,
+  FORMAT_LABELS,
+  getSettings,
+  isAudioFormat,
+  onSettingsChanged,
+  presetOptions,
+  saveSettings,
+} from '@/lib/settings';
+import type { DownloadOptions, EncodeCodec, EncodeOptions, FriendlyError, Job, OutputFormat, Preset, Settings, VideoSummary } from '@/lib/types';
 import { h, svg } from './dom';
 import { ICONS } from './icons';
 import { errorCard, JobList } from './jobs';
@@ -29,6 +42,53 @@ interface Sel {
   clip: boolean;
   start: number;
   end: number;
+  custom: boolean;
+  enc: EncodeOptions;
+}
+
+const DEFAULT_ENC: EncodeOptions = { codec: 'avc', size: 'source', fps: 'source', bitrate: 'auto' };
+const SIZES = [2160, 1440, 1080, 720, 540, 480, 360];
+const FPS: [number, string][] = [
+  [24000 / 1001, '23.976'],
+  [24, '24'],
+  [25, '25'],
+  [30000 / 1001, '29.97'],
+  [30, '30'],
+  [50, '50'],
+  [60000 / 1001, '59.94'],
+  [60, '60'],
+];
+
+/** Compares encodes regardless of key order (storage hands objects back with sorted keys). */
+function encodeKey(e: EncodeOptions | null): string {
+  if (!e) return '';
+  const size = typeof e.size === 'object' ? `${e.size.width}x${e.size.height}:${e.size.fit}` : String(e.size);
+  return [e.codec, size, typeof e.fps === 'number' ? e.fps.toFixed(3) : e.fps, String(e.bitrate)].join('|');
+}
+
+// The dialog's choices for the last video, so closing it (clicking the seek bar, closing the
+// toolbar popup) doesn't lose a half-set clip or custom encode.
+const STATE_KEY = 'panelState';
+const STATE_TTL = 12 * 3600_000;
+
+// Which codecs this browser can encode, probed once with WebCodecs. null = can't tell.
+const PROBE: Record<EncodeCodec, string> = { avc: 'avc1.640028', hevc: 'hvc1.1.6.L120.90', vp9: 'vp09.00.40.08', av1: 'av01.0.08M.08' };
+let support: Promise<Partial<Record<EncodeCodec, boolean>>> | null = null;
+function encodeSupport() {
+  support ??= (async () => {
+    const VE = (globalThis as { VideoEncoder?: typeof VideoEncoder }).VideoEncoder;
+    if (!VE?.isConfigSupported) return {};
+    const out: Partial<Record<EncodeCodec, boolean>> = {};
+    await Promise.all(
+      (Object.keys(PROBE) as EncodeCodec[]).map(async (c) => {
+        out[c] = await VE.isConfigSupported({ codec: PROBE[c], width: 1920, height: 1080, bitrate: 8e6, framerate: 30 })
+          .then((r) => !!r.supported)
+          .catch(() => false);
+      }),
+    );
+    return out;
+  })();
+  return support;
 }
 
 export class Panel {
@@ -38,7 +98,10 @@ export class Panel {
   private settings!: Settings;
   private summary: VideoSummary | null = null;
   private error: FriendlyError | null = null;
-  private sel: Sel = { format: 'mp4', quality: 'best', videoOnly: false, clip: false, start: 0, end: 0 };
+  private sel: Sel = { format: 'mp4', quality: 'best', videoOnly: false, clip: false, start: 0, end: 0, custom: false, enc: { ...DEFAULT_ENC } };
+  private ready = false;
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
+  private canEncode: Partial<Record<EncodeCodec, boolean>> = {};
   private videoId: string | null;
   private unsub: (() => void)[] = [];
   private loadToken = 0;
@@ -60,6 +123,12 @@ export class Panel {
   private async init() {
     this.settings = await getSettings();
     this.applyPreset(this.defaultPreset());
+    await this.restore();
+    this.ready = true;
+    void encodeSupport().then((c) => {
+      this.canEncode = c;
+      if (this.sel.custom) this.render();
+    });
     this.unsub.push(
       onSettingsChanged((s) => {
         this.settings = s;
@@ -75,7 +144,32 @@ export class Panel {
 
   destroy() {
     this.unsub.forEach((u) => u());
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.writeState();
+    }
     this.el.remove();
+  }
+
+  private async restore() {
+    if (!this.videoId) return;
+    const st = ((await browser.storage.local.get(STATE_KEY).catch(() => ({}))) as Record<string, unknown>)[STATE_KEY] as { videoId?: string; at?: number; sel?: Partial<Sel> } | undefined;
+    if (!st?.sel || st.videoId !== this.videoId || Date.now() - (st.at ?? 0) > STATE_TTL) return;
+    const { audioTrackId, ...rest } = st.sel;
+    Object.assign(this.sel, rest, { enc: { ...DEFAULT_ENC, ...st.sel.enc } });
+    if (audioTrackId) this.sel.audioTrackId = audioTrackId;
+  }
+
+  private persist() {
+    if (!this.ready || !this.videoId) return;
+    clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => this.writeState(), 250);
+  }
+
+  private writeState() {
+    this.persistTimer = undefined;
+    if (!this.videoId) return;
+    void browser.storage.local.set({ [STATE_KEY]: { videoId: this.videoId, at: Date.now(), sel: this.sel } }).catch(() => {});
   }
 
   setVideo(videoId: string | null, titleHint?: string) {
@@ -97,6 +191,13 @@ export class Panel {
     this.sel.format = p.format;
     this.sel.quality = p.quality;
     this.sel.videoOnly = !!p.videoOnly;
+    this.sel.custom = !!p.encode && encodeCodecsFor(p.format).length > 0;
+    if (p.encode) this.sel.enc = structuredClone(p.encode);
+  }
+
+  /** Custom encode is on and the format allows it. */
+  private customActive(): boolean {
+    return this.sel.custom && encodeCodecsFor(this.sel.format).length > 0;
   }
 
   private async load(fresh = false) {
@@ -119,6 +220,7 @@ export class Panel {
 
   private render() {
     if (!this.settings) return;
+    this.persist();
     const kids: (HTMLElement | false)[] = [];
     if (!this.videoId) {
       kids.push(this.header(null));
@@ -157,7 +259,10 @@ export class Panel {
   }
 
   private matchesPreset(p: Preset): boolean {
-    return p.format === this.sel.format && (isAudioFormat(p.format) || p.quality === this.sel.quality) && !!p.videoOnly === this.sel.videoOnly;
+    const mine = activeEncode(this.options());
+    const theirs = activeEncode(presetOptions(p));
+    if (encodeKey(mine) !== encodeKey(theirs)) return false;
+    return p.format === this.sel.format && (isAudioFormat(p.format) || !!mine || p.quality === this.sel.quality) && !!p.videoOnly === this.sel.videoOnly;
   }
 
   private presetChips(): HTMLElement {
@@ -195,7 +300,13 @@ export class Panel {
           this.render();
         },
       },
-      h('optgroup', { label: 'Video' }, FORMATS.filter((f) => !isAudioFormat(f)).map((f) => h('option', { value: f, selected: f === this.sel.format }, FORMAT_LABELS[f]))),
+      h(
+        'optgroup',
+        { label: 'Video' },
+        FORMATS.filter((f) => !isAudioFormat(f)).map((f) =>
+          h('option', { value: f, selected: f === this.sel.format }, this.customActive() && f === 'mp4' ? 'MP4 · custom encode' : this.customActive() && f === 'webm' ? 'WebM · custom encode' : FORMAT_LABELS[f]),
+        ),
+      ),
       h('optgroup', { label: 'Audio only' }, FORMATS.filter(isAudioFormat).map((f) => h('option', { value: f, selected: f === this.sel.format }, FORMAT_LABELS[f]))),
     );
 
@@ -221,9 +332,10 @@ export class Panel {
       }),
     );
 
+    const custom = this.customActive();
     const rows: (HTMLElement | false)[] = [
       h('div.nb-row', h('span.nb-label', 'Format'), formatSel),
-      !audio && h('div.nb-row', h('span.nb-label', 'Quality'), qualitySel),
+      !audio && !custom && h('div.nb-row', h('span.nb-label', 'Quality'), qualitySel),
     ];
     if (s.audioTracks.length > 1 && !(this.sel.videoOnly && !audio)) {
       rows.push(
@@ -252,6 +364,13 @@ export class Panel {
           this.render();
         }),
       );
+    if (encodeCodecsFor(this.sel.format).length)
+      checks.append(
+        this.check('Custom encode', this.sel.custom, (v) => {
+          this.sel.custom = v;
+          this.render();
+        }),
+      );
     checks.append(
       this.check('Clip a part', this.sel.clip, (v) => {
         this.sel.clip = v;
@@ -259,6 +378,7 @@ export class Panel {
       }),
     );
     rows.push(checks);
+    if (custom) rows.push(this.customBox());
     if (this.sel.clip) rows.push(this.clipBox());
     rows.push(h('div.nb-info', this.infoLine()));
     rows.push(this.actions());
@@ -276,6 +396,150 @@ export class Panel {
   private check(label: string, checked: boolean, on: (v: boolean) => void): HTMLElement {
     return h('label.nb-check', h('input', { type: 'checkbox', checked, onchange: (e: Event) => on((e.target as HTMLInputElement).checked) }), label);
   }
+
+  private customBox(): HTMLElement {
+    const e = this.sel.enc;
+    const codecs = encodeCodecsFor(this.sel.format);
+    if (!codecs.includes(e.codec)) e.codec = codecs[0];
+    const changed = () => this.render();
+    const num = (label: string, value: number | '', on: (v: number | null) => void, o: { min: number; max: number; step?: string; placeholder?: string }) =>
+      h('input.nb-time', {
+        type: 'number',
+        min: o.min,
+        max: o.max,
+        step: o.step ?? '1',
+        value: value === '' ? '' : String(value),
+        placeholder: o.placeholder ?? '',
+        'aria-label': label,
+        onchange: (ev: Event) => {
+          const el = ev.target as HTMLInputElement;
+          const v = el.value.trim() === '' ? null : Number(el.value);
+          const ok = v === null || (isFinite(v) && v >= o.min && v <= o.max);
+          el.setAttribute('aria-invalid', String(!ok));
+          if (ok) on(v);
+        },
+      });
+    const select = (label: string, options: [string, string, boolean?][], selected: string, on: (v: string) => void) =>
+      h(
+        'select.nb-select',
+        { 'aria-label': label, onchange: (ev: Event) => on((ev.target as HTMLSelectElement).value) },
+        options.map(([v, t, disabled]) => h('option', { value: v, selected: v === selected, disabled: !!disabled && v !== selected }, t)),
+      );
+
+    const codecSel = select(
+      'Video codec',
+      codecs.map((c) => [c, ENCODE_CODEC_LABELS[c] + (c === 'avc' ? ' (works everywhere)' : '') + (this.canEncode[c] === false ? ' · not supported here' : ''), this.canEncode[c] === false]),
+      e.codec,
+      (v) => ((e.codec = v as EncodeCodec), changed()),
+    );
+
+    const sizeKey = e.size === 'source' ? 'source' : typeof e.size === 'number' ? (SIZES.includes(e.size) && !this.customHeight ? String(e.size) : 'short') : 'box';
+    const sizeSel = select(
+      'Resolution',
+      [['source', 'Same as source'], ...SIZES.map((x): [string, string] => [String(x), `${x}p`]), ['short', 'Custom height…'], ['box', 'Custom width × height…']],
+      sizeKey,
+      (v) => {
+        const cur = typeof e.size === 'number' ? e.size : 1080;
+        if (v === 'source') e.size = 'source';
+        else if (v === 'short') e.size = cur;
+        else if (v === 'box') e.size = typeof e.size === 'object' ? e.size : { width: 1920, height: 1080, fit: 'contain' };
+        else e.size = Number(v);
+        this.customHeight = v === 'short';
+        changed();
+      },
+    );
+    const rows: HTMLElement[] = [h('div.nb-row', h('span.nb-label', 'Codec'), codecSel), h('div.nb-row', h('span.nb-label', 'Size'), sizeSel)];
+    if (sizeKey === 'short' && typeof e.size === 'number')
+      rows.push(
+        h(
+          'div.nb-row',
+          h('span'),
+          h(
+            'div.nb-inline',
+            num('Height (short side) in pixels', e.size, (v) => v && ((e.size = Math.round(v)), changed()), { min: 16, max: 4320 }),
+            h('span.nb-unit', 'p (short side, keeps shape)'),
+          ),
+        ),
+      );
+    if (typeof e.size === 'object') {
+      const box = e.size;
+      rows.push(
+        h(
+          'div.nb-row',
+          h('span'),
+          h(
+            'div.nb-inline',
+            num('Width in pixels', box.width, (v) => v && ((box.width = Math.round(v)), changed()), { min: 16, max: 7680 }),
+            h('span.nb-unit', '×'),
+            num('Height in pixels', box.height, (v) => v && ((box.height = Math.round(v)), changed()), { min: 16, max: 7680 }),
+          ),
+        ),
+        h(
+          'div.nb-row',
+          h('span.nb-label', 'Fit'),
+          select(
+            'How the picture fits the size',
+            [
+              ['contain', 'Fit inside (black bars)'],
+              ['cover', 'Fill and crop'],
+              ['fill', 'Stretch'],
+            ],
+            box.fit,
+            (v) => ((box.fit = v as typeof box.fit), changed()),
+          ),
+        ),
+      );
+    }
+
+    const fpsMatch = e.fps === 'source' ? 'source' : this.customFps ? 'custom' : FPS.find(([v]) => Math.abs(v - (e.fps as number)) < 0.001)?.[1] ?? 'custom';
+    rows.push(
+      h(
+        'div.nb-row',
+        h('span.nb-label', 'Frame rate'),
+        select(
+          'Frame rate',
+          [['source', 'Same as source'], ...FPS.map(([, t]): [string, string] => [t, `${t} fps`]), ['custom', 'Custom…']],
+          fpsMatch,
+          (v) => {
+            if (v === 'source') e.fps = 'source';
+            else if (v === 'custom') e.fps = typeof e.fps === 'number' ? e.fps : 30;
+            else e.fps = FPS.find(([, t]) => t === v)![0];
+            this.customFps = v === 'custom';
+            changed();
+          },
+        ),
+      ),
+    );
+    if (typeof e.fps === 'number' && (fpsMatch === 'custom' || this.customFps))
+      rows.push(
+        h(
+          'div.nb-row',
+          h('span'),
+          h('div.nb-inline', num('Custom frame rate', +e.fps.toFixed(3), (v) => v && ((e.fps = v), changed()), { min: 1, max: 240, step: 'any' }), h('span.nb-unit', 'fps')),
+        ),
+      );
+    rows.push(
+      h(
+        'div.nb-row',
+        h('span.nb-label', 'Bitrate'),
+        h(
+          'div.nb-inline',
+          num('Video bitrate in Mbps, empty for automatic', e.bitrate === 'auto' ? '' : e.bitrate, (v) => ((e.bitrate = v ?? 'auto'), changed()), {
+            min: 0.1,
+            max: 500,
+            step: 'any',
+            placeholder: 'Auto',
+          }),
+          h('span.nb-unit', 'Mbps · empty = auto'),
+        ),
+      ),
+    );
+    rows.push(h('div.nb-clip-note', 'Always re-encodes. Downloads the smallest source that covers the size, so nothing is upscaled unless you ask for it.'));
+    return h('div.nb-clip.nb-custom', rows);
+  }
+
+  private customFps = false;
+  private customHeight = false;
 
   private clipBox(): HTMLElement {
     const dur = this.summary?.durationSec ?? 0;
@@ -336,6 +600,7 @@ export class Panel {
 
   private infoEl: HTMLElement | null = null;
   private refreshInfo() {
+    this.persist();
     const el = this.body.querySelector('.nb-info');
     if (el) el.replaceChildren(...this.infoLine());
   }
@@ -349,6 +614,12 @@ export class Panel {
       const len = this.sel.end - this.sel.start;
       if (len <= 0) return [h('span.nb-warn', 'Clip end must be after the start.')];
       out.push(`Clip ${formatTimecode(this.sel.start)} → ${formatTimecode(this.sel.end)} (${formatDuration(len)}). `);
+    }
+    const enc = activeEncode(this.options());
+    if (enc) {
+      out.push(h('b', `Custom: ${describeEncode(enc)}${this.sel.videoOnly ? '' : f === 'webm' ? ' + Opus' : ' + AAC'}`), ` · re-encoded`);
+      if (enc.codec !== 'avc' && f === 'mp4') out.push('. Older editors may need H.264.');
+      return out;
     }
     if (isAudioFormat(f)) {
       const note = { m4a: 'Original AAC, no re-encode.', opus: 'Original Opus, no re-encode.', mp3: 'Encoded to 320 kbps MP3.', wav: '16-bit PCM, ready for any editor.' }[f as 'm4a'];
@@ -375,12 +646,13 @@ export class Panel {
   private actions(): HTMLElement {
     const invalid = this.sel.clip && this.sel.end - this.sel.start <= 0;
     if (this.savingPreset) {
-      const input = h('input', { type: 'text', value: describeOptions(this.options()), 'aria-label': 'Preset name', maxlength: 40 });
+      const input = h('input', { type: 'text', value: describeOptions({ ...this.options(), trim: null }), 'aria-label': 'Preset name', maxlength: 60 });
       const save = async () => {
         const name = input.value.trim();
         if (!name) return;
         const opts = this.options();
         const preset: Preset = { id: `p-${Date.now().toString(36)}`, name, format: opts.format, quality: opts.quality, videoOnly: opts.videoOnly };
+        if (opts.encode) preset.encode = structuredClone(opts.encode);
         await saveSettings({ presets: [...this.settings.presets, preset] });
         this.savingPreset = false;
         this.render();
@@ -422,6 +694,7 @@ export class Panel {
       videoOnly: !audio && this.sel.videoOnly,
       audioTrackId: this.sel.audioTrackId,
       trim: this.sel.clip ? { start: this.sel.start, end: this.sel.end } : null,
+      encode: this.customActive() ? activeEncode({ format: this.sel.format, quality: 'best', encode: this.sel.enc }) : null,
     };
   }
 

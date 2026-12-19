@@ -3,7 +3,7 @@
 
 import { AppError, toFriendly } from '../errors';
 import { sanitizeFilename, sanitizeFolder } from '../format';
-import { isAudioFormat } from '../settings';
+import { ENCODE_CODEC_LABELS, isAudioFormat } from '../settings';
 import type { DownloadOptions, Job, Settings, VideoInfo, VideoSummary } from '../types';
 import { extract, fetchWithTimeout } from './innertube';
 import { processMedia } from './process';
@@ -157,7 +157,8 @@ export class Engine {
     let lastBytes = parts.reduce((a, f) => a + f.bytesDone, 0);
     let lastT = performance.now();
     let speed = 0;
-    const converting = plan.transcodeVideo || (!!trim && settings.preciseTrim && plan.output === 'mp4');
+    const converting = plan.transcodeVideo || !!plan.encode || (!!trim && settings.preciseTrim && plan.output === 'mp4');
+    const codecName = ENCODE_CODEC_LABELS[plan.targetCodec];
     const encodingAudio = plan.audioCodec === 'mp3' || plan.audioCodec === 'pcm-s16' || plan.audioCodec === 'aac';
     const tick = () => {
       const done = parts.reduce((a, f) => a + f.bytesDone, 0);
@@ -176,7 +177,7 @@ export class Engine {
       let text: string;
       if (trim) text = converting ? `Cutting & converting clip ${Math.round(processFrac * 100)}%` : `Cutting clip ${Math.round(processFrac * 100)}%`;
       else if (!dlDone) text = `Downloading ${Math.round(dl * 100)}%` + (converting && processFrac > 0 ? ` · converting ${Math.round(processFrac * 100)}%` : '');
-      else text = converting ? `Converting to H.264 ${Math.round(processFrac * 100)}%` : encodingAudio ? `Encoding audio ${Math.round(processFrac * 100)}%` : `Finishing ${Math.round(processFrac * 100)}%`;
+      else text = converting ? `Converting to ${codecName} ${Math.round(processFrac * 100)}%` : encodingAudio ? `Encoding audio ${Math.round(processFrac * 100)}%` : `Finishing ${Math.round(processFrac * 100)}%`;
       const eta = !dlDone && speed > 1000 && !trim ? (totalBytes - done) / speed : undefined;
       up({
         state: dlDone || trim ? 'processing' : phase,

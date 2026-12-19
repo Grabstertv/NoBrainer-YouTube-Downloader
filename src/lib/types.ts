@@ -81,12 +81,32 @@ export const AUDIO_FORMATS: OutputFormat[] = ['m4a', 'opus', 'mp3', 'wav'];
 
 export type QualityPref = 'best' | number; // number = max height
 
+export type EncodeCodec = 'avc' | 'hevc' | 'vp9' | 'av1';
+
+export interface CustomSize {
+  width: number;
+  height: number;
+  /** contain = letterbox, cover = crop to fill, fill = stretch */
+  fit: 'contain' | 'cover' | 'fill';
+}
+
+/** Custom re-encode settings (video formats only). */
+export interface EncodeOptions {
+  codec: EncodeCodec;
+  /** 'source' keeps the size, a number is the short side ("720p"), or an exact box. */
+  size: 'source' | number | CustomSize;
+  fps: 'source' | number;
+  /** Mbps, or 'auto' (from the conversion quality setting) */
+  bitrate: 'auto' | number;
+}
+
 export interface DownloadOptions {
   format: OutputFormat;
   quality: QualityPref;
   videoOnly?: boolean; // drop the audio track
   audioTrackId?: string; // dubbed audio language, default = original
   trim?: { start: number; end: number } | null; // seconds
+  encode?: EncodeOptions | null; // custom re-encode (mp4 / webm)
 }
 
 export interface Preset extends DownloadOptions {

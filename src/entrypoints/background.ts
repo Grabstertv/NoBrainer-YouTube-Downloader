@@ -2,7 +2,7 @@ import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 import { AppError, toFriendly } from '@/lib/errors';
 import { JOBS_PORT, type OffscreenEvent, type Result, type UiRequest } from '@/lib/messages';
-import { describeOptions, getSettings, onSettingsChanged } from '@/lib/settings';
+import { describeOptions, getSettings, onSettingsChanged, presetOptions } from '@/lib/settings';
 import type { DownloadOptions, Job, Settings, VideoSummary } from '@/lib/types';
 import { checkForUpdate } from '@/lib/update';
 import { parseVideoId, YT_LINK_PATTERNS } from '@/lib/url';
@@ -339,7 +339,7 @@ export default defineBackground({
       if (!videoId) return notify('menu', 'Not a YouTube video', "That link doesn't point to a YouTube video.");
       const preset = settings.presets.find((p) => p.id === (presetKey === 'default' ? settings.defaultPresetId : presetKey)) ?? settings.presets[0];
       const title = root === 'nb-root-page' ? tab?.title?.replace(/ - YouTube$/, '') : undefined;
-      await enqueue(videoId, { format: preset.format, quality: preset.quality, videoOnly: preset.videoOnly }, title);
+      await enqueue(videoId, presetOptions(preset), title);
     });
 
     browser.commands?.onCommand.addListener(async (command) => {
@@ -349,7 +349,7 @@ export default defineBackground({
       const videoId = parseVideoId(tab?.url);
       if (!videoId) return notify('cmd', 'No video here', 'Open a YouTube video or Short first.');
       const preset = settings.presets.find((p) => p.id === settings.defaultPresetId) ?? settings.presets[0];
-      await enqueue(videoId, { format: preset.format, quality: preset.quality, videoOnly: preset.videoOnly }, tab?.title?.replace(/ - YouTube$/, ''));
+      await enqueue(videoId, presetOptions(preset), tab?.title?.replace(/ - YouTube$/, ''));
     });
 
     browser.notifications.onClicked.addListener((nid) => {

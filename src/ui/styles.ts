@@ -77,6 +77,11 @@ export const PANEL_CSS = /* css */ `
 .nb-small-btn:hover { border-color: var(--nb-muted); }
 .nb-small-btn svg { width: 13px; height: 13px; }
 .nb-clip-note { color: var(--nb-muted); font-size: 11.5px; }
+.nb-custom .nb-row { grid-template-columns: 70px 1fr; }
+.nb-inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.nb-inline .nb-time { width: 84px; flex: none; }
+.nb-unit { color: var(--nb-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nb-time::-webkit-inner-spin-button { opacity: .5; }
 
 .nb-info { font-size: 12px; color: var(--nb-muted); min-height: 17px; }
 .nb-info b { color: var(--nb-text); font-weight: 600; }
@@ -159,4 +164,6 @@ button:focus-visible { outline: 2px solid #8fbf00; outline-offset: 2px; border-r
 export const POPOVER_CSS = /* css */ `
 :host { all: initial; position: fixed; z-index: 2300; }
 .nb-pop { width: 360px; max-height: min(640px, calc(100vh - 24px)); overflow: auto; border-radius: 14px; padding: 14px; box-shadow: 0 12px 40px rgba(0,0,0,0.35), 0 0 0 1px var(--nb-border); scrollbar-width: thin; }
+.nb-pop .nb-head { cursor: move; touch-action: none; }
+.nb-pop .nb-head button { cursor: pointer; }
 `;

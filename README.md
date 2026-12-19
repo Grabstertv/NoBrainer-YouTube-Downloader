@@ -6,7 +6,8 @@ A browser extension that downloads YouTube videos and Shorts in the highest qual
 - **Up to 4K/8K**, including 60 fps
 - **Edit-ready MP4 (H.264 + AAC)**: when YouTube only has VP9/AV1 (above 1080p), it converts on your GPU and keeps the resolution and frame rate
 - **Original quality** (no re-encode) in MP4 or WebM, and audio as WAV, MP3, M4A or Opus
-- **Clip a part**: set start and end (or use the current playback position), and only that part gets downloaded
+- **Clip a part**: type start and end, or seek the video and click **Now**. Only that part gets downloaded
+- **Custom encode**: pick codec (H.264, H.265, AV1, VP9), resolution, frame rate and bitrate right in the dialog, then save it as a preset
 - **Quick presets**, progress for every download, plain-English errors, automatic retries
 
 ## Install

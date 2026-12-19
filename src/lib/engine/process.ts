@@ -23,10 +23,11 @@ import {
 } from 'mediabunny';
 import { browser } from 'wxt/browser';
 import { AppError } from '../errors';
-import type { Settings } from '../types';
+import { ENCODE_CODEC_LABELS } from '../settings';
+import type { EncodeCodec, Settings } from '../types';
 import { BlobWriter } from './blob-writer';
 import type { RemoteFile } from './remote-file';
-import type { Plan } from './select';
+import { encodeDims, type Plan } from './select';
 
 export interface ProcessInput {
   plan: Plan;
@@ -54,10 +55,10 @@ function useShippedWorker(pkg: 'mp3-encoder' | 'aac-encoder') {
 const failedHw = new Set<string>();
 type Hw = 'prefer-hardware' | 'no-preference' | 'prefer-software';
 
-async function pickHardware(width: number, height: number, bitrate: number): Promise<Hw | null> {
+async function pickHardware(codec: EncodeCodec, width: number, height: number, bitrate: number): Promise<Hw | null> {
   for (const hw of ['prefer-hardware', 'no-preference', 'prefer-software'] as Hw[]) {
-    if (failedHw.has(hw)) continue;
-    if (await canEncodeVideo('avc', { width, height, bitrate, hardwareAcceleration: hw }).catch(() => false)) return hw;
+    if (failedHw.has(`${codec}:${hw}`)) continue;
+    if (await canEncodeVideo(codec, { width, height, bitrate, hardwareAcceleration: hw }).catch(() => false)) return hw;
   }
   return null;
 }
@@ -106,14 +107,38 @@ function inputFor(file: RemoteFile): Input {
   });
 }
 
-function transcodeBitrate(plan: Plan, s: Settings): number {
+interface Target {
+  codec: EncodeCodec;
+  width: number;
+  height: number;
+  fit: 'contain' | 'cover' | 'fill';
+  fps?: number;
+  bitrate: number;
+  resize: boolean;
+}
+
+// Newer codecs need fewer bits for the same picture.
+const CODEC_EFFICIENCY: Record<EncodeCodec, number> = { avc: 1, hevc: 0.65, vp9: 0.7, av1: 0.55 };
+
+function target(plan: Plan, s: Settings): Target {
   const v = plan.video!;
-  const w = v.width ?? 1920;
-  const h = v.height ?? 1080;
-  const fps = v.fps ?? 30;
-  const bpp = { high: 0.08, 'very-high': 0.12, max: 0.18 }[s.transcodeQuality] ?? 0.12;
-  const factor = { high: 1.5, 'very-high': 2, max: 3 }[s.transcodeQuality] ?? 2;
-  return Math.round(Math.min(150e6, Math.max(w * h * fps * bpp, v.bitrate * factor)));
+  const sw = v.width ?? 1920;
+  const sh = v.height ?? 1080;
+  const e = plan.encode;
+  const d = e ? encodeDims(v, e) : { width: sw, height: sh, fit: 'fill' as const };
+  const fps = e && e.fps !== 'source' ? e.fps : undefined;
+  const codec = plan.targetCodec;
+  let bitrate: number;
+  if (e && e.bitrate !== 'auto') bitrate = e.bitrate * 1e6;
+  else {
+    const outFps = fps ?? v.fps ?? 30;
+    const bpp = { high: 0.08, 'very-high': 0.12, max: 0.18 }[s.transcodeQuality] ?? 0.12;
+    const factor = { high: 1.5, 'very-high': 2, max: 3 }[s.transcodeQuality] ?? 2;
+    // Scale the source bitrate by how many pixels per second the output has compared to the source.
+    const ratio = Math.min(1, (d.width * d.height * outFps) / (sw * sh * (v.fps ?? 30)));
+    bitrate = Math.max(d.width * d.height * outFps * bpp, v.bitrate * factor * ratio) * CODEC_EFFICIENCY[codec];
+  }
+  return { codec, ...d, fps, bitrate: Math.round(Math.min(500e6, Math.max(100e3, bitrate))), resize: d.width !== sw || d.height !== sh };
 }
 
 export async function processMedia(p: ProcessInput): Promise<Blob> {
@@ -121,16 +146,20 @@ export async function processMedia(p: ProcessInput): Promise<Blob> {
   await ensureEncoders(plan);
 
   const precise = !!p.trim && s.preciseTrim && plan.output === 'mp4';
-  const reencodeVideo = !!plan.video && (plan.transcodeVideo || precise);
+  const reencodeVideo = !!plan.video && (plan.transcodeVideo || precise || !!plan.encode);
+  const t = plan.video ? target(plan, s) : null;
 
   let hw: Hw = 'no-preference';
-  if (reencodeVideo) {
+  if (reencodeVideo && t) {
     const srcCodec = plan.video!.vcodec === 'avc' ? 'avc' : plan.video!.vcodec === 'av1' ? 'av1' : 'vp9';
-    const w = plan.video!.width ?? 1920;
-    const h = plan.video!.height ?? 1080;
-    const [dec, enc] = await Promise.all([canDecodeVideo(srcCodec), pickHardware(w, h, transcodeBitrate(plan, s))]);
+    const [dec, enc] = await Promise.all([canDecodeVideo(srcCodec), pickHardware(t.codec, t.width, t.height, t.bitrate)]);
     if (!dec) throw new AppError('CODEC_UNSUPPORTED', undefined, `cannot decode ${srcCodec}`);
-    if (!enc) throw new AppError('CODEC_UNSUPPORTED', undefined, `this browser has no H.264 encoder for ${w}x${h}`);
+    if (!enc)
+      throw new AppError(
+        'CODEC_UNSUPPORTED',
+        t.codec === 'avc' ? undefined : `This browser can't encode ${ENCODE_CODEC_LABELS[t.codec]} at ${t.width}×${t.height}. Pick H.264 or a smaller size.`,
+        `this browser has no ${ENCODE_CODEC_LABELS[t.codec]} encoder for ${t.width}x${t.height}`,
+      );
     hw = enc;
     if (hw !== 'prefer-hardware') p.onNote(hw === 'prefer-software' ? 'Converting with the software encoder (slower).' : 'Hardware encoder unavailable, using the default encoder.');
   }
@@ -155,15 +184,18 @@ export async function processMedia(p: ProcessInput): Promise<Blob> {
     if (plan.video && p.video) {
       const input = inputFor(p.video);
       inputs.push(input);
-      const video: ConversionVideoOptions = reencodeVideo
-        ? {
-            codec: 'avc',
-            quality: new Quality({ bitrate: transcodeBitrate(plan, s), bitrateMode: 'variable' }),
-            keyFrameInterval: s.keyframeInterval || 2,
-            hardwareAcceleration: hw,
-            forceTranscode: true,
-          }
-        : {};
+      const video: ConversionVideoOptions =
+        reencodeVideo && t
+          ? {
+              codec: t.codec,
+              quality: new Quality({ bitrate: t.bitrate, bitrateMode: 'variable' }),
+              keyFrameInterval: s.keyframeInterval || 2,
+              hardwareAcceleration: hw,
+              forceTranscode: true,
+              ...(t.resize ? { width: t.width, height: t.height, fit: t.fit } : {}),
+              ...(t.fps ? { frameRate: t.fps } : {}),
+            }
+          : {};
       const conv = await Conversion.init({
         input,
         output,
@@ -240,7 +272,7 @@ export async function processMedia(p: ProcessInput): Promise<Blob> {
     if (e instanceof AppError) throw e;
     const msg = (e as Error)?.message ?? String(e);
     if (/VideoEncoder|VideoDecoder|EncodingError|codec|encoder configuration/i.test(msg)) {
-      if (reencodeVideo) failedHw.add(hw);
+      if (reencodeVideo && t) failedHw.add(`${t.codec}:${hw}`);
       throw new AppError('ENCODER_FAILED', undefined, msg, true);
     }
     throw e;

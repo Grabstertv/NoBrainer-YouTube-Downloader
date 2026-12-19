@@ -1,9 +1,10 @@
 // Picks which YouTube streams to download for a given output choice.
 
 import { AppError } from '../errors';
-import { isAudioFormat } from '../settings';
+import { activeEncode, ENCODE_CODEC_LABELS, isAudioFormat } from '../settings';
 import type {
   DownloadOptions,
+  EncodeOptions,
   OutputFormat,
   QualityOption,
   Settings,
@@ -18,6 +19,10 @@ export interface Plan {
   audio?: StreamFormat;
   /** re-encode video to H.264 (source codec isn't H.264 but MP4 edit-ready was requested) */
   transcodeVideo: boolean;
+  /** custom re-encode (size / fps / codec / bitrate), already validated */
+  encode?: EncodeOptions;
+  /** codec the video is encoded to when it is re-encoded */
+  targetCodec: EncodeOptions['codec'];
   /** audio codec to produce; null = copy as-is */
   audioCodec: null | 'aac' | 'opus' | 'mp3' | 'pcm-s16';
   ext: string;
@@ -73,8 +78,51 @@ function bestBy(list: StreamFormat[], rank: (f: StreamFormat) => number): Stream
   return [...list].sort((a, b) => (b.fps ?? 0) - (a.fps ?? 0) || rank(b) - rank(a) || b.bitrate - a.bitrate)[0];
 }
 
+const clamp = (v: unknown, lo: number, hi: number, dflt: number) => (typeof v === 'number' && isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
+const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+
+/** Checks and clamps a custom encode coming from the UI or a stored preset. */
+export function cleanEncode(o: DownloadOptions): EncodeOptions | undefined {
+  const e = activeEncode(o);
+  if (!e) return undefined;
+  let size: EncodeOptions['size'] = 'source';
+  if (typeof e.size === 'number') size = even(clamp(e.size, 16, 4320, 1080));
+  else if (e.size && typeof e.size === 'object')
+    size = { width: even(clamp(e.size.width, 16, 7680, 1920)), height: even(clamp(e.size.height, 16, 7680, 1080)), fit: ['contain', 'cover', 'fill'].includes(e.size.fit) ? e.size.fit : 'contain' };
+  return {
+    codec: e.codec,
+    size,
+    fps: e.fps === 'source' ? 'source' : clamp(e.fps, 1, 240, 30),
+    bitrate: e.bitrate === 'auto' ? 'auto' : clamp(e.bitrate, 0.1, 500, 10),
+  };
+}
+
+/** Output frame size for a custom encode. */
+export function encodeDims(src: StreamFormat, e: EncodeOptions): { width: number; height: number; fit: 'contain' | 'cover' | 'fill' } {
+  const w = src.width ?? 1920;
+  const h = src.height ?? 1080;
+  if (e.size === 'source') return { width: w, height: h, fit: 'fill' };
+  if (typeof e.size === 'number') {
+    const k = e.size / Math.min(w, h);
+    return { width: even(w * k), height: even(h * k), fit: 'fill' };
+  }
+  return { ...e.size };
+}
+
+const ENCODE_SOURCE_RANK: Record<string, number> = { vp9: 3, av1: 2, avc: 1 };
+
+/** Smallest source that still covers the output (no upscaling unless nothing is big enough). */
+function sourceResFor(cands: StreamFormat[], e: EncodeOptions): number {
+  const all = [...new Set(cands.map(res))].sort((a, b) => b - a);
+  if (!all.length) return 0;
+  if (e.size === 'source') return all[0];
+  const need = typeof e.size === 'number' ? e.size : Math.min(e.size.width, e.size.height);
+  return [...all].reverse().find((r) => r >= need) ?? all[0];
+}
+
 export function makePlan(info: VideoInfo, o: DownloadOptions, s: Settings): Plan {
   const output = o.format;
+  const encode = isAudioFormat(output) ? undefined : cleanEncode(o);
 
   if (isAudioFormat(output)) {
     const want = output === 'm4a' ? 'aac' : output === 'opus' ? 'opus' : 'best';
@@ -83,7 +131,7 @@ export function makePlan(info: VideoInfo, o: DownloadOptions, s: Settings): Plan
     const audioCodec =
       output === 'mp3' ? 'mp3' : output === 'wav' ? 'pcm-s16' : output === 'm4a' && audio.acodec !== 'aac' ? 'aac' : output === 'opus' && audio.acodec !== 'opus' ? 'opus' : null;
     const ext = output === 'opus' ? 'opus' : output;
-    return { output, audio, transcodeVideo: false, audioCodec, ext, label: output.toUpperCase() };
+    return { output, audio, transcodeVideo: false, targetCodec: 'avc', audioCodec, ext, label: output.toUpperCase() };
   }
 
   const cands = videoCandidates(info, s, output);
@@ -93,12 +141,16 @@ export function makePlan(info: VideoInfo, o: DownloadOptions, s: Settings): Plan
     const open = cands.filter((f) => f.vcodec === 'vp9' || f.vcodec === 'av1');
     if (open.length) pool = open;
   }
-  const r = targetRes(pool, o.quality);
+  const r = encode ? sourceResFor(pool, encode) : targetRes(pool, o.quality);
   const atRes = pool.filter((f) => res(f) === r);
 
   let video: StreamFormat | undefined;
   let transcodeVideo = false;
-  if (output === 'mp4') {
+  if (encode) {
+    // Re-encoded anyway: take the best-looking source (VP9 decodes in hardware almost everywhere).
+    video = bestBy(atRes, (f) => ENCODE_SOURCE_RANK[f.vcodec ?? ''] ?? 0);
+    transcodeVideo = true;
+  } else if (output === 'mp4') {
     const avc = atRes.filter((f) => f.vcodec === 'avc');
     const maxFps = Math.max(...atRes.map((f) => f.fps ?? 0));
     const avcBest = bestBy(avc, () => 0);
@@ -124,10 +176,16 @@ export function makePlan(info: VideoInfo, o: DownloadOptions, s: Settings): Plan
 
   const ext = output === 'webm' ? 'webm' : 'mp4';
   const codecName = CODEC_NAME[video.vcodec ?? 'other'];
+  if (encode) {
+    const d = encodeDims(video, encode);
+    const fps = encode.fps === 'source' ? '' : ` ${+encode.fps.toFixed(3)}fps`;
+    const label = `${d.width}×${d.height}${fps} · ${ext === 'webm' ? 'WebM' : 'MP4'} (${ENCODE_CODEC_LABELS[encode.codec]}, custom)`;
+    return { output, video, audio, transcodeVideo, encode, targetCodec: encode.codec, audioCodec, ext, label };
+  }
   const label =
     `${qualityLabel(video)} · ` +
     (output === 'mp4' ? (transcodeVideo ? `MP4 (H.264, converted from ${codecName})` : 'MP4 (H.264)') : output === 'webm' ? `WebM (${codecName})` : `MP4 (${codecName})`);
-  return { output, video, audio, transcodeVideo, audioCodec, ext, label };
+  return { output, video, audio, transcodeVideo, targetCodec: 'avc', audioCodec, ext, label };
 }
 
 /** Summary for the UI: available qualities with size estimates, no URLs. */
