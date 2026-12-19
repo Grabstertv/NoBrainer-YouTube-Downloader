@@ -114,8 +114,13 @@ function presetsCard(): HTMLElement {
       list.splice(i + d, 0, it);
       void save({ presets: list }).then(render);
     };
-    const btn = (icon: string, title: string, fn: () => void, disabled = false) =>
-      h('button.nb-icon-btn', { type: 'button', title, 'aria-label': title, onclick: fn, disabled, style: disabled ? 'opacity:.3' : '' }, svg(icon));
+    const btn = (icon: string | Element, title: string, fn: () => void, disabled = false) =>
+      h('button.nb-icon-btn', { type: 'button', title, 'aria-label': title, onclick: fn, disabled, style: disabled ? 'opacity:.3' : '' }, typeof icon === 'string' ? svg(icon) : icon);
+    const rotated = (deg: number) => {
+      const el = svg(ICONS.chevron);
+      el.setAttribute('style', `transform:rotate(${deg}deg)`);
+      return el;
+    };
     card.append(
       h(
         'div.o-preset',
@@ -129,8 +134,8 @@ function presetsCard(): HTMLElement {
           isDefault
             ? h('span.o-badge', 'Default')
             : h('button.nb-link', { type: 'button', onclick: () => void save({ defaultPresetId: p.id }).then(render), style: 'margin-right:8px' }, 'Make default'),
-          btn(svg(ICONS.chevron).outerHTML.replace('<svg', '<svg style="transform:rotate(-90deg)"'), 'Move up', () => move(-1), i === 0),
-          btn(svg(ICONS.chevron).outerHTML.replace('<svg', '<svg style="transform:rotate(90deg)"'), 'Move down', () => move(1), i === s.presets.length - 1),
+          btn(rotated(-90), 'Move up', () => move(-1), i === 0),
+          btn(rotated(90), 'Move down', () => move(1), i === s.presets.length - 1),
           btn(ICONS.close, 'Delete preset', () => void save({ presets: s.presets.filter((x) => x.id !== p.id) }).then(render), s.presets.length <= 1),
         ),
       ),

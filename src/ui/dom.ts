@@ -15,7 +15,6 @@ export function h<K extends keyof HTMLElementTagNameMap>(sel: K | `${K}.${string
     for (const [k, v] of Object.entries(attrs as Attrs)) {
       if (v == null || v === false) continue;
       if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v as EventListener);
-      else if (k === 'html') el.innerHTML = String(v);
       else if (k in el && k !== 'list' && k !== 'form') (el as any)[k] = v;
       else el.setAttribute(k, v === true ? '' : String(v));
     }
@@ -32,8 +31,8 @@ function append(el: Node, children: Child[]) {
   }
 }
 
+/** Builds an element from our own static icon markup (parsed as XML, never as HTML). */
 export function svg(markup: string): Element {
-  const t = document.createElement('template');
-  t.innerHTML = markup.trim();
-  return t.content.firstElementChild!;
+  const doc = new DOMParser().parseFromString(markup.trim(), 'image/svg+xml');
+  return document.importNode(doc.documentElement, true);
 }

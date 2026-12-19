@@ -67,8 +67,10 @@ export default defineConfig({
             browser_specific_settings: {
               gecko: {
                 id: 'nobrainer-youtube-downloader@grabstertv',
-                strict_min_version: '130.0',
-              },
+                strict_min_version: '140.0',
+                // Required by addons.mozilla.org for signing. Nothing is collected or sent anywhere.
+                data_collection_permissions: { required: ['none'] },
+              } as Record<string, unknown>,
             },
           }
         : { minimum_chrome_version: '116' }),

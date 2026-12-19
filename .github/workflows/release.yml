@@ -12,6 +12,9 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,11 +25,27 @@ jobs:
       - run: npx tsc --noEmit -p .
       - run: npm test
       - run: npm run zip
+      # Mozilla signs it as an unlisted add-on (not on the store), so it installs with one click.
+      # Each version can be signed only once: bump package.json "version" before tagging.
+      - name: Sign Firefox add-on
+        if: env.AMO_JWT_ISSUER != '' && env.AMO_JWT_SECRET != ''
+        run: >
+          npx web-ext sign --channel unlisted
+          --source-dir .output/firefox-mv2
+          --upload-source-code .output/*-sources.zip
+          --artifacts-dir signed
+          --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+          --approval-timeout 1800000
       - name: Collect assets
         run: |
           mkdir dist
           cp .output/*-chrome.zip dist/NoBrainer-chrome.zip
-          cp .output/*-firefox.zip dist/NoBrainer-firefox.xpi
+          if ls signed/*.xpi >/dev/null 2>&1; then
+            cp signed/*.xpi dist/NoBrainer-firefox.xpi
+          else
+            echo "::warning::AMO secrets not set, Firefox add-on is unsigned"
+            cp .output/*-firefox.zip dist/NoBrainer-firefox.xpi
+          fi
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         env:

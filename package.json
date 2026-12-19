@@ -2,7 +2,7 @@
   "name": "nobrainer-youtube-downloader",
   "description": "Download YouTube videos and Shorts in the highest quality, edit-ready MP4, right from the browser.",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "dev": "wxt",
@@ -19,6 +19,7 @@
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
+    "web-ext": "^10.10.0",
     "wxt": "^0.21.5"
   },
   "dependencies": {
