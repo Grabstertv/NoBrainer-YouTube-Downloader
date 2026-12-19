@@ -1,0 +1,9 @@
+node_modules
+.output
+.wxt
+web-ext.config.ts
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
